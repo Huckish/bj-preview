@@ -2,19 +2,182 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex,nofollow"><title>Blackjack Preview</title>
 <style>
-html,body{margin:0;height:100%;background:#0b0a1a;color:#cfc8ff;font:14px/1.4 system-ui,sans-serif}
+html,body{margin:0;background:#0b0a1a;color:#cfc8ff;font:14px/1.4 system-ui,sans-serif}
 main{max-width:1100px;margin:0 auto;padding:24px 16px}
-.stage{position:relative;aspect-ratio:1280/560;background:#000;border-radius:12px;overflow:hidden;user-select:none;-webkit-user-select:none}
-video{width:100%;height:100%;display:block;pointer-events:none}
-.shield{position:absolute;inset:0}
+.big{position:relative;aspect-ratio:1280/560;background:#000;border-radius:12px;overflow:hidden;user-select:none;-webkit-user-select:none;cursor:pointer}
+.big video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block}
+.big video.off{visibility:hidden}
 p{opacity:.7}
 @media print{body{display:none}}
 </style></head><body><main>
-<div class="stage" oncontextmenu="return false">
-<video src="bj.mp4" poster="poster.jpg" autoplay muted loop playsinline disablepictureinpicture disableremoteplayback controlslist="nodownload noremoteplayback"></video>
-<div class="shield"></div></div>
-<p>@Huckish preview only. Not for use, copying or redistribution.</p>
+<div class="big hq" tabindex="0" oncontextmenu="return false" data-hold="m/hold.mp4" data-idler="m/idler.mp4" data-holdr="m/holdr.mp4" data-moves="m/">
+<video class="q-idle" src="m/idle.mp4" poster="m/still.jpg" autoplay muted loop playsinline preload="auto" disablepictureinpicture disableremoteplayback controlslist="nodownload noremoteplayback"></video>
+</div>
+<p>@Huckish preview only. Hover the banner and keep the pointer on it.</p>
 </main>
+<script>
+/* Hover-and-hold banner (DiceBlox style), responsive version.
+   Clips share the idle's 4 s float clock: idle (loop) -> in[e] -> hold (loop) -> out[x] -> idle; e, x every 0.5 s.
+   - While waiting for the next start point the loop runs at 2x, so a move starts within 0.25 s.
+   - Change your mind mid-move and the move turns around on the spot: a reversed copy of the clip takes over on the
+     next frame back (inr / outr), and the other way round, as often as you like.
+   Every cut swaps two clips showing the same picture; the incoming clip is parked on that frame first. */
+document.querySelectorAll('.hq').forEach(box => {
+  const LOOP = 4, FPS = 30, NF = 60, DIN = 2.0, DOUT = 2.0, ENTRIES = [0, 1], RUSH = 2;
+  const fname = e => (Number.isInteger(e) ? e : e.toFixed(1));
+  const mk = (src, loop) => { const v = document.createElement('video'); Object.assign(v, { muted: true, playsInline: true, preload: 'auto', loop, src });
+    v.setAttribute('muted', ''); v.setAttribute('playsinline', ''); v.className = 'off'; box.appendChild(v); return v; };
+  const idle = box.querySelector('.q-idle'), hold = mk(box.dataset.hold, true);
+  // reversed copies of the two loops: the float can drift back to a start point just behind it
+  const idleR = mk(box.dataset.idler, true), holdR = mk(box.dataset.holdr, true);
+  const REV = new Map([[idle, idleR], [hold, holdR]]), FWD = new Map([[idleR, idle], [holdR, hold]]);
+  const isRev = v => FWD.has(v);
+  const phaseOf = (v, mt) => isRev(v) ? ((LOOP - 1 / FPS - mt) % LOOP + LOOP) % LOOP : mt;   // loop phase on screen
+  const C = { in: {}, inr: {}, out: {}, outr: {} };
+  for (const e of ENTRIES) for (const k of Object.keys(C)) C[k][e] = mk(box.dataset.moves + k + '-' + fname(e) + '.mp4', false);
+  const rvfc = (v, cb) => v.requestVideoFrameCallback ? v.requestVideoFrameCallback(cb) : setTimeout(() => cb(0, { mediaTime: v.currentTime }), 16);
+  const frameOf = t => Math.min(NF - 1, Math.max(0, Math.round(t * FPS)));
+  const LOG = []; box.__log = LOG; const log = (...a) => { LOG.push([Math.round(performance.now()), ...a]); if (LOG.length > 200) LOG.shift(); };
+  // park a clip on time t and only resolve once it really shows that frame (a clip that played to its end
+  // restarts from 0 on play() unless it has truly moved, so every jump is confirmed, retried, and time-limited)
+  const seekOnce = (v, t) => new Promise(res => { let done = false; const fin = () => { if (!done) { done = true; res(); } };
+    v.addEventListener('seeked', fin, { once: true }); setTimeout(fin, 400); v.currentTime = t; });
+  const seekTo = async (v, t) => {
+    v.pause();
+    for (let k = 0; k < 3; k++) {
+      if (Math.abs(v.currentTime - t) < 0.01 && v.readyState >= 2 && !v.seeking && !v.ended) return true;
+      await seekOnce(v, t);
+    }
+    const ok = Math.abs(v.currentTime - t) < 0.01 && !v.ended; if (!ok) log('seek-miss', v.src.split('/').pop(), t, v.currentTime); return ok;
+  };
+  const shown = new Map();                                            // last presented media time per clip
+  const track = v => { const cb = (n, md) => { shown.set(v, md.mediaTime); if (v === cur) rvfc(v, cb); else tracking.delete(v); }; if (!tracking.has(v)) { tracking.add(v); rvfc(v, cb); } };
+  const tracking = new Set();
+  let cur = idle, mode = 'idle', e0 = 0, hovered = false, waitTok = 0, busy = false;
+  // mode: idle | hold | in | inr | out | outr ; e0 = the entry of the current move
+  let handTok = 0;
+  const handover = async (kind, e, f) => {                           // forward move reached its rest pose: hand over to the loop
+    const target = kind === 'in' ? hold : idle, from = cur; from.pause();
+    await seekTo(target, (e + (f + 1) / FPS) % LOOP);
+    if (cur !== from) return;
+    mode = kind === 'in' ? 'hold' : 'idle'; swap(target); settle();
+  };
+  const watchTail = (v, kind, e) => { const my = ++handTok;
+    const w = (n, md) => { if (cur !== v || handTok !== my) return; const f = Math.round(md.mediaTime * FPS); if (f >= TAILF) handover(kind, e, f); else rvfc(v, w); };
+    rvfc(v, w); };
+  const swap = to => { shown.set(to, to.currentTime); log('swap', to.src.split('/').pop(), +to.currentTime.toFixed(3)); to.classList.remove('off'); if (cur !== to) { cur.classList.add('off'); cur.pause(); } cur = to; to.playbackRate = 1; to.play().catch(() => {}); track(to); if (mode === 'in' || mode === 'out') watchTail(to, mode, e0); };
+  // park both possible destinations of a move on their shared frames, so every hand-over is instant
+  const prepark = (k, e) => { if (k === 'in' || k === 'inr') { seekTo(hold, (e + 40 / FPS) % LOOP); seekTo(idle, e); } else { seekTo(idle, (e + 40 / FPS) % LOOP); seekTo(hold, e); } };
+  const nextEntry = (t, set) => ENTRIES.filter(x => set[x].readyState >= 2).map(x => [x, (x - t - 0.02 + LOOP) % LOOP]).sort((p, q) => p[1] - q[1])[0];
+  // from a loop (idle/hold), rush to the next start point and cut into set[e] frame 0
+  // Ways out of a loop. Each is a clip whose first frame equals the loop at `phase`:
+  //   from idle:  in[e] at phase e,  or the reversed pull-back outr[x] at phase x + 59/30 (its first frame is the
+  //               pull-back's last, which is the idle at that phase)
+  //   from hold:  out[x] at phase x, or the reversed push-in inr[e] at phase e + 59/30
+  // So every rendered pair gives two start points each way.
+  // From frame TAILF (1.3 s) on, a push-in already equals the hold and a pull-back the idle (only the float moves),
+  // so reversed clips start at frame NF-1-TAILF (motion from the first frame) and forward clips hand over at TAILF.
+  const TAILF = 39, RSTART = (NF - 1 - TAILF) / FPS;
+  const exitsFrom = loop => {
+    const a = loop === idle ? ['in', 'outr'] : ['out', 'inr'];
+    const list = [];
+    for (const e of ENTRIES) {
+      if (C[a[0]][e].readyState >= 2) list.push({ kind: a[0], e, phase: e % LOOP, start: 0 });
+      if (C[a[1]][e].readyState >= 2) list.push({ kind: a[1], e, phase: (e + TAILF / FPS) % LOOP, start: RSTART });
+    }
+    return list;
+  };
+  // Fast-forward (or rewind) to the nearest start frame in a few quick exact steps, then start the move.
+  // The loop is paused and stepped by seeking, so it can never overshoot; each step is a real frame of the loop.
+  // -- soft motion helpers ---------------------------------------------------------------------------------------
+  const raf = () => new Promise(r => requestAnimationFrame(r));
+  const LFR = LOOP * FPS;
+  // eased fast-forward / rewind along a paused loop: one seek per display frame, ease in and out, 0.15-0.38 s
+  const glide = async (v, ph0, d, alive) => {
+    const T = Math.min(0.38, 0.15 + Math.abs(d) * 0.014), t0 = performance.now(), f0 = Math.round(ph0 * FPS); let last = f0;
+    for (;;) {
+      await raf(); if (!alive()) return false;
+      const u = Math.min(1, (performance.now() - t0) / 1000 / T); if (u >= 1) return true;
+      const f = Math.round(f0 + d * u * u * (3 - 2 * u));
+      if (f !== last && f !== f0 + d) { last = f; v.currentTime = (((f % LFR) + LFR) % LFR) / FPS + 0.001; }
+    }
+  };
+  // smooth playback-rate change (brake / pick up); a newer ramp on the same clip cancels an older one
+  const ramp = (v, a, b, ms) => new Promise(res => { const my = (v.__rt = (v.__rt || 0) + 1), t0 = performance.now();
+    const step = () => { if (v.__rt !== my) return res();
+      const u = Math.min(1, (performance.now() - t0) / ms), k = u * u * (3 - 2 * u);
+      try { v.playbackRate = a + (b - a) * k; } catch (err) {}
+      if (u < 1) requestAnimationFrame(step); else res(); };
+    step(); });
+  const fromLoop = async (loop, want) => {
+    const tok = ++waitTok;
+    const v0 = cur;
+    if (v0 !== loop && v0 !== REV.get(loop)) return;
+    const ph0 = phaseOf(v0, shown.has(v0) ? shown.get(v0) : v0.currentTime);
+    // nearest exit either way
+    let best = null;
+    for (const x of exitsFrom(loop)) {
+      let d = Math.round(((x.phase - ph0 + LOOP) % LOOP) * FPS); if (d > LOOP * FPS / 2) d -= LOOP * FPS;   // signed frames
+      if (!best || Math.abs(d) < Math.abs(best.d)) best = { x, d };
+    }
+    if (!best) return;
+    const { x, d } = best;
+    const clip = C[x.kind][x.e];
+    const parked = seekTo(clip, x.start + (x.start ? 0.001 : 0));
+    if (v0 !== loop) { v0.pause(); await seekTo(loop, ph0); if (tok !== waitTok || cur !== v0) return; swap(loop); loop.pause(); }
+    else loop.pause();
+    const went = await glide(loop, ph0, d, () => tok === waitTok && cur === loop && want());
+    if (tok !== waitTok || cur !== loop) return;
+    if (!went || !want()) { loop.play().catch(() => {}); return; }   // pointer changed its mind: just carry on floating
+    await parked;
+    if (tok !== waitTok || cur !== loop) return;
+    if (!want()) { loop.play().catch(() => {}); return; }
+    log('zip', d, x.kind, x.e);
+    mode = x.kind; e0 = x.e; swap(clip); prepark(x.kind, x.e);
+  };
+  // turn the current move around: the twin clip continues from the frame next to the one on screen
+  const turnAround = async () => {
+    log('turn?', mode, busy);
+    if (busy) return; busy = true;
+    const twin = { in: 'inr', inr: 'in', out: 'outr', outr: 'out' }[mode], from = cur, e = e0;
+    await ramp(from, from.playbackRate || 1, 0.25, 110);               // brake before turning (weight, not a snap)
+    if (cur !== from) { busy = false; return; }
+    from.pause();
+    const i = frameOf(shown.has(from) ? shown.get(from) : from.currentTime);   // frame on screen (forward or reversed numbering)
+    const j = Math.min(NF - 1, NF - i);                                   // twin frame = the neighbour one step the other way
+    const to = C[twin][e];
+    const ok = await seekTo(to, j / FPS + 0.001);
+    busy = false;
+    if (cur !== from) return;
+    if (!ok) { from.play().catch(() => {}); return; }                 // couldn't park the twin: carry on rather than jump
+    mode = twin; swap(to); to.playbackRate = 0.25; ramp(to, 0.25, 1, 240); prepark(twin, e); settle();
+  };
+  // where a finished clip hands over (all hand-overs land on the shared frame, parked first)
+  const finish = async (kind, e) => {
+    if (kind === 'in')   { await seekTo(hold, (e + DIN) % LOOP); mode = 'hold'; swap(hold); }
+    if (kind === 'inr')  { await seekTo(idle, e); mode = 'idle'; swap(idle); }
+    if (kind === 'out')  { await seekTo(idle, (e + DOUT) % LOOP); mode = 'idle'; swap(idle); }
+    if (kind === 'outr') { await seekTo(hold, e); mode = 'hold'; swap(hold); }
+    settle();
+  };
+  for (const k of Object.keys(C)) for (const e of ENTRIES) C[k][e].addEventListener('ended', () => { if (cur === C[k][e]) finish(k, e); });
+  // decide what to do for the current pointer state
+  const settle = () => {
+    if (mode === 'idle' && hovered) fromLoop(idle, () => hovered);
+    else if (mode === 'hold' && !hovered) fromLoop(hold, () => !hovered);
+    else if ((mode === 'in' || mode === 'outr') && !hovered) turnAround();
+    else if ((mode === 'out' || mode === 'inr') && hovered) turnAround();
+  };
+  const enter = () => { hovered = true; log('enter', mode); settle(); };
+  const leave = () => { hovered = false; log('leave', mode); settle(); };
+  box.addEventListener('pointerenter', enter); box.addEventListener('pointerleave', leave);
+  box.addEventListener('focus', enter); box.addEventListener('blur', leave);
+  track(idle);
+  new IntersectionObserver(([en]) => { if (en.isIntersecting) cur.play().catch(() => {}); else cur.pause(); }).observe(box);
+  box.__hq = () => ({ mode, cur: cur.src.split('/').pop(), t: +cur.currentTime.toFixed(3), rate: cur.playbackRate });
+  if (!window.__hq) window.__hq = box.__hq;
+});
+</script>
 <script>
 addEventListener('contextmenu',e=>e.preventDefault());
 addEventListener('dragstart',e=>e.preventDefault());
@@ -22,10 +185,4 @@ addEventListener('keydown',e=>{
   const k=e.key.toLowerCase(),m=e.ctrlKey||e.metaKey;
   if(e.key==='F12'||(m&&['s','u','p'].includes(k))||(m&&e.shiftKey&&['i','j','c','k'].includes(k))||(e.metaKey&&e.altKey&&['i','j','c','u'].includes(k)))e.preventDefault();
 });
-const v=document.querySelector('video'),st=document.querySelector('.stage');
-let was=false;function shut(on){if(on===was)return;was=on;st.style.visibility=on?'hidden':'visible';if(on)v.pause();else v.play().catch(()=>{})}
-setInterval(()=>{
-  let t=performance.now();debugger;
-  shut(performance.now()-t>100);
-},800);
 </script></body></html>
