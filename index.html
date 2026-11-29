@@ -23,10 +23,9 @@ addEventListener('keydown',e=>{
   if(e.key==='F12'||(m&&['s','u','p'].includes(k))||(m&&e.shiftKey&&['i','j','c','k'].includes(k))||(e.metaKey&&e.altKey&&['i','j','c','u'].includes(k)))e.preventDefault();
 });
 const v=document.querySelector('video'),st=document.querySelector('.stage');
-function shut(on){st.style.visibility=on?'hidden':'visible';if(on){v.pause()}else{v.play().catch(()=>{})}}
+let was=false;function shut(on){if(on===was)return;was=on;st.style.visibility=on?'hidden':'visible';if(on)v.pause();else v.play().catch(()=>{})}
 setInterval(()=>{
-  const open=outerWidth-innerWidth>160||outerHeight-innerHeight>200;
   let t=performance.now();debugger;
-  shut(open||performance.now()-t>100);
+  shut(performance.now()-t>100);
 },800);
 </script></body></html>
