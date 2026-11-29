@@ -18,5 +18,15 @@ p{opacity:.7}
 <script>
 addEventListener('contextmenu',e=>e.preventDefault());
 addEventListener('dragstart',e=>e.preventDefault());
-addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&['s','u','p'].includes(e.key.toLowerCase()))e.preventDefault()});
+addEventListener('keydown',e=>{
+  const k=e.key.toLowerCase(),m=e.ctrlKey||e.metaKey;
+  if(e.key==='F12'||(m&&['s','u','p'].includes(k))||(m&&e.shiftKey&&['i','j','c','k'].includes(k))||(e.metaKey&&e.altKey&&['i','j','c','u'].includes(k)))e.preventDefault();
+});
+const v=document.querySelector('video'),st=document.querySelector('.stage');
+function shut(on){st.style.visibility=on?'hidden':'visible';if(on){v.pause()}else{v.play().catch(()=>{})}}
+setInterval(()=>{
+  const open=outerWidth-innerWidth>160||outerHeight-innerHeight>200;
+  let t=performance.now();debugger;
+  shut(open||performance.now()-t>100);
+},800);
 </script></body></html>
